@@ -11,8 +11,13 @@ venv/
 __pycache__/
 *.py[cod]
 
-# Testing
+# Testing & coverage
 .pytest_cache/
+.coverage
+coverage.xml
+
+# SonarQube scanner cache
+.scannerwork/
 
 # IDE settings
 .vscode/
