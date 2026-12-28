@@ -52,7 +52,7 @@ import numpy as np
 class MarketConfig:
     """Configuration parameters for synthetic market simulation.
 
-    Attributes:
+    Attributes:j
         trading_days: Number of trading days to simulate (T >= 1).
         random_seed: Seed for NumPy's default_rng generator for reproducibility.
         annual_log_drift: Expected annual continuously compounded growth rate (default: 0.08 = 8%).
@@ -72,7 +72,6 @@ class MarketConfig:
     phi_market: float = 0.10
     phi_sector: float = 0.08
 
-    # Derived parameters computed in __post_init__
     daily_drift: float = field(init=False)
     beta_market: float = field(init=False)
     beta_sector: float = field(init=False)
@@ -118,7 +117,6 @@ class MarketConfig:
                     f"{name} must satisfy -1 < phi < 1 for stationary AR(1), got {phi}"
                 )
 
-        # Precompute daily drift and factor loadings (square root of variance weights)
         self.daily_drift = self.annual_log_drift / 252.0
         self.beta_market = math.sqrt(self.weight_market)
         self.beta_sector = math.sqrt(self.weight_sector)
@@ -294,7 +292,6 @@ class MarketSimulationEngine:
         if not companies:
             raise ValueError("companies list cannot be empty")
 
-        # Verify ticker uniqueness
         tickers = [c.ticker for c in companies]
         if len(tickers) != len(set(tickers)):
             duplicates = [t for t in tickers if tickers.count(t) > 1]
@@ -303,21 +300,19 @@ class MarketSimulationEngine:
         self.companies = companies
         self.config = config or MarketConfig()
 
-        # Dynamically discover unique sectors in alphabetical order
         self.sectors = sorted(list({c.sector for c in self.companies}))
         self.sector_to_idx = {sector: idx for idx, sector in enumerate(self.sectors)}
 
-        # Pre-construct company property vectors for vectorized NumPy broadcasting
         self.num_companies = len(self.companies)
         self.base_prices = np.array(
             [c.base_price for c in self.companies], dtype=np.float64
-        )  # Shape: (N,)
+        )
         self.volatilities = np.array(
             [c.volatility for c in self.companies], dtype=np.float64
-        )  # Shape: (N,)
+        )
         self.sector_indices = np.array(
             [self.sector_to_idx[c.sector] for c in self.companies], dtype=np.int32
-        )  # Shape: (N,)
+        )
 
     def _generate_stationary_ar1(
         self,
@@ -368,79 +363,45 @@ class MarketSimulationEngine:
         num_comp = self.num_companies
         num_sectors = len(self.sectors)
 
-        # -------------------------------------------------------------------------
-        # 1. Generate Latent Market & Sector Factors
-        # -------------------------------------------------------------------------
-        # Market factor: 1 series of length T, shape: (1, T) -> flattened to (T,)
         market_series = self._generate_stationary_ar1(
             rng=rng,
             phi=self.config.phi_market,
             num_series=1,
             length=t_days,
-        )[0]  # Shape: (T,)
+        )[0]
 
-        # Sector factors: K series of length T, shape: (num_sectors, T)
         sector_matrix = self._generate_stationary_ar1(
             rng=rng,
             phi=self.config.phi_sector,
             num_series=num_sectors,
             length=t_days,
-        )  # Shape: (K, T)
+        )
 
-        # -------------------------------------------------------------------------
-        # 2. Generate Standardized Student's t Idiosyncratic Shocks
-        # -------------------------------------------------------------------------
-        # Raw Student's t with df=5 has variance 5/3 ~= 1.6667.
-        # Multiplying by sqrt(3/5) normalizes empirical variance to 1.0 while
-        # preserving fat tails and realistic earnings surprises.
+        # Standardize Student's t(df=5) from variance 5/3 to unit variance while keeping fat tails
         raw_t_shocks = rng.standard_t(
             df=self._STUDENT_T_DF, size=(num_comp, t_days)
         )
-        company_shocks = raw_t_shocks * self._STUDENT_T_SCALE  # Shape: (N, T)
+        company_shocks = raw_t_shocks * self._STUDENT_T_SCALE
 
-        # -------------------------------------------------------------------------
-        # 3. Vectorized Factor Mapping & Return Attribution
-        # -------------------------------------------------------------------------
-        # Broadcast company daily volatility to shape (N, 1)
-        sigma = self.volatilities[:, np.newaxis]  # Shape: (N, 1)
-
-        # Map each company's sector to its corresponding row in sector_matrix
-        # sector_indices has shape (N,) => mapped_sector_factors has shape (N, T)
+        sigma = self.volatilities[:, np.newaxis]
         mapped_sector_factors = sector_matrix[self.sector_indices, :]
-
-        # Broadcast market factor across all companies: shape (1, T) -> (N, T)
         broadcast_market = market_series[np.newaxis, :]
 
-        # Component contributions:
-        # Each factor's contribution is: sigma_i * beta_k * Factor_{k, t}
-        # This makes volatility directly scale the magnitude of price movements.
+        # Scale unit-variance factors by each company's daily volatility
         contrib_market = sigma * (self.config.beta_market * broadcast_market)
         contrib_sector = sigma * (self.config.beta_sector * mapped_sector_factors)
         contrib_company = sigma * (self.config.beta_company * company_shocks)
         contrib_drift = np.full((num_comp, t_days), self.config.daily_drift, dtype=np.float64)
 
-        # Total daily log-returns:
-        # r_{i, t} = drift + contrib_market + contrib_sector + contrib_company
         log_returns = contrib_drift + contrib_market + contrib_sector + contrib_company
 
-        # -------------------------------------------------------------------------
-        # 4. Price Evolution via Exponential Compounding
-        # -------------------------------------------------------------------------
-        # Cumulative sum of daily log-returns: shape (N, T)
         cumulative_log_returns = np.cumsum(log_returns, axis=1)
-
-        # Prepend day 0 (zeros) so that index 0 corresponds to Day 0 (base_price)
+        # Prepend Day 0 so index 0 matches base_price; exp(x) > 0 guarantees positive prices
         cum_returns_with_day0 = np.hstack(
             [np.zeros((num_comp, 1), dtype=np.float64), cumulative_log_returns]
-        )  # Shape: (N, T + 1)
-
-        # P_{i, t} = P_{i, 0} * exp(sum_{k=1}^t r_{i, k})
-        # Strictly positive for all t because exp(x) > 0.
+        )
         prices = self.base_prices[:, np.newaxis] * np.exp(cum_returns_with_day0)
 
-        # -------------------------------------------------------------------------
-        # 5. Assemble Structured Results
-        # -------------------------------------------------------------------------
         sector_factor_dict: Dict[str, np.ndarray] = {
             sector: sector_matrix[idx, :]
             for sector, idx in self.sector_to_idx.items()

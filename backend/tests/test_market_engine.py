@@ -96,7 +96,6 @@ def test_different_seeds_produce_divergent_runs(sample_companies: list[CompanyPr
 
 def test_prices_are_finite_and_strictly_positive(sample_companies: list[CompanyProfile]) -> None:
     """Requirement 3: All generated prices are finite and strictly positive."""
-    # Test across multi-year horizon (504 days = 2 trading years)
     config = MarketConfig(trading_days=504, random_seed=123)
     engine = MarketSimulationEngine(companies=sample_companies, config=config)
     output = engine.simulate()
@@ -104,14 +103,10 @@ def test_prices_are_finite_and_strictly_positive(sample_companies: list[CompanyP
     price_matrix = output.get_price_matrix()
     return_matrix = output.get_return_matrix()
 
-    # Strict positivity check
     assert np.all(price_matrix > 0.0), "Encountered non-positive price"
-
-    # Finiteness check (no NaN, no Inf)
     assert np.all(np.isfinite(price_matrix)), "Encountered non-finite price"
     assert np.all(np.isfinite(return_matrix)), "Encountered non-finite return"
 
-    # Base price integrity check at Day 0
     for comp in sample_companies:
         assert output.companies[comp.ticker].prices[0] == comp.base_price
 
@@ -161,7 +156,6 @@ def test_daily_log_return_attribution_decomposition(sample_companies: list[Compa
         reconstructed_returns = (
             attr.drift + attr.market + attr.sector + attr.company
         )
-        # Check that the 4 decomposed components sum exactly to the logged return
         np.testing.assert_allclose(
             reconstructed_returns,
             res.log_returns,
@@ -300,23 +294,18 @@ def test_sector_factors_mapped_correctly_to_companies() -> None:
     config = MarketConfig(trading_days=50, random_seed=888)
     output = MarketSimulationEngine(companies=companies, config=config).simulate()
 
-    # Sector factor paths stored in output
     tech_factor = output.sector_factors["Technology"]
     hlth_factor = output.sector_factors["Healthcare"]
 
-    # Technology and Healthcare sector paths must be distinct
     assert not np.array_equal(tech_factor, hlth_factor)
 
-    # In CompanySimulationResult attribution:
     # contrib_sector = sigma_i * beta_sector * SectorFactor
-    # Therefore: contrib_sector / (sigma_i * beta_sector) == SectorFactor
     beta_s = config.beta_sector
 
     norm_tech_a = output.companies["TECH_A"].attribution.sector / (0.02 * beta_s)
     norm_tech_b = output.companies["TECH_B"].attribution.sector / (0.03 * beta_s)
     norm_hlth_a = output.companies["HLTH_A"].attribution.sector / (0.015 * beta_s)
 
-    # Both Tech companies must share the exact same standardized sector series
     np.testing.assert_allclose(norm_tech_a, tech_factor, rtol=1e-10, atol=1e-10)
     np.testing.assert_allclose(norm_tech_b, tech_factor, rtol=1e-10, atol=1e-10)
     np.testing.assert_allclose(norm_hlth_a, hlth_factor, rtol=1e-10, atol=1e-10)

@@ -87,7 +87,6 @@ def test_service_get_all_simulations_success(
 
     simulations = get_all_simulations(mock_db)
 
-    # Verify query and projection
     mock_db.simulation_runs.find.assert_called_once_with({}, {"_id": 0})
     assert len(simulations) == 1
     sim = simulations[0]
@@ -246,19 +245,15 @@ def test_simulation_schema_datetime_json_serialization(
     doc_with_id = {**sample_simulation_doc, "_id": "mongo_object_id_12345"}
     sim = SimulationResponse.model_validate(doc_with_id)
 
-    # Convert to JSON-compatible dict (simulating FastAPI response serialization)
     json_data = sim.model_dump(mode="json")
 
-    # Internal _id must not be exposed
     assert "_id" not in json_data
 
-    # Datetimes must be serialized to ISO 8601 strings
     assert isinstance(json_data["created_at"], str)
     assert json_data["created_at"].startswith("2026-11-01T10:00:00")
     assert isinstance(json_data["completed_at"], str)
     assert json_data["completed_at"].startswith("2026-11-01T10:00:05")
 
-    # Values must remain accurate
     assert json_data["simulation_id"] == "sim_initial_2026_11_01_001"
     assert json_data["random_seed"] == 42
     assert json_data["company_count"] == 21

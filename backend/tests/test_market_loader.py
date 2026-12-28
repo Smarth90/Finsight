@@ -96,7 +96,6 @@ def test_fetch_active_companies_success(mock_db: MagicMock) -> None:
 
     profiles = fetch_active_companies(mock_db)
 
-    # Verify query filter targets active companies
     mock_db.companies.find.assert_called_once_with(
         {"is_active": True},
         {
@@ -152,17 +151,14 @@ def test_build_price_documents_structure_and_day0(
     sim_id = "sim_test_001"
     docs = build_price_documents(sim_id, sample_simulation_output)
 
-    # 2 companies * (5 trading days + 1 base price day) = 12 documents
     assert len(docs) == 12
 
-    # Group by ticker
     tech_docs = [d for d in docs if d["ticker"] == "TECH1"]
     hlth_docs = [d for d in docs if d["ticker"] == "HLTH1"]
 
     assert len(tech_docs) == 6
     assert len(hlth_docs) == 6
 
-    # Verify Day 0 document for TECH1
     day_0 = tech_docs[0]
     assert day_0["simulation_id"] == sim_id
     assert day_0["ticker"] == "TECH1"
@@ -170,7 +166,6 @@ def test_build_price_documents_structure_and_day0(
     assert day_0["price"] == 100.0
     assert day_0["log_return"] is None
 
-    # Verify Day 1..5 documents
     for day_idx in range(1, 6):
         d = tech_docs[day_idx]
         assert d["day"] == day_idx
@@ -185,7 +180,6 @@ def test_build_price_documents_structure_and_day0(
         assert d["price"] == pytest.approx(expected_price)
         assert d["log_return"] == pytest.approx(expected_return)
 
-    # Verify strict 5-field compactness (no factor arrays)
     expected_keys = {"simulation_id", "ticker", "day", "price", "log_return"}
     for doc in docs:
         assert set(doc.keys()) == expected_keys
@@ -285,12 +279,10 @@ def test_ensure_indexes_creates_correct_specifications(mock_db: MagicMock) -> No
     """Requirement: Indexes are created with unique constraints."""
     ensure_indexes(mock_db)
 
-    # Check simulation_runs index
     mock_db.simulation_runs.create_index.assert_called_once_with(
         [("simulation_id", 1)], unique=True
     )
 
-    # Check market_prices compound unique index
     mock_db.market_prices.create_index.assert_called_once_with(
         [("simulation_id", 1), ("ticker", 1), ("day", 1)], unique=True
     )
@@ -307,7 +299,6 @@ def test_save_simulation_results_batching_and_metadata(
     """Requirement: Batching respects batch_size and records complete metadata and company snapshot."""
     mock_db.simulation_runs.find_one.return_value = None
 
-    # Total documents = 12. With batch_size=5, expect 3 batches (5, 5, 2)
     run_doc = save_simulation_results(
         db=mock_db,
         simulation_id="sim_batch_test",
@@ -315,14 +306,12 @@ def test_save_simulation_results_batching_and_metadata(
         batch_size=5,
     )
 
-    # Verify batch calls
     assert mock_db.market_prices.insert_many.call_count == 3
     call_args_list = mock_db.market_prices.insert_many.call_args_list
     assert len(call_args_list[0][0][0]) == 5
     assert len(call_args_list[1][0][0]) == 5
     assert len(call_args_list[2][0][0]) == 2
 
-    # Verify initial insert_one metadata
     mock_db.simulation_runs.insert_one.assert_called_once()
     initial_insert = mock_db.simulation_runs.insert_one.call_args[0][0]
     assert initial_insert["simulation_id"] == "sim_batch_test"
@@ -330,7 +319,6 @@ def test_save_simulation_results_batching_and_metadata(
     assert initial_insert["trading_days"] == 5
     assert initial_insert["company_count"] == 2
 
-    # Verify company profile snapshot
     assert "companies" in initial_insert
     assert len(initial_insert["companies"]) == 2
     tech_snap = next(c for c in initial_insert["companies"] if c["ticker"] == "TECH1")
@@ -352,7 +340,6 @@ def test_save_simulation_results_batching_and_metadata(
     assert initial_insert["status"] == "RUNNING"
     assert initial_insert["created_at"] is not None
 
-    # Verify update_one marking COMPLETED
     mock_db.simulation_runs.update_one.assert_called_once_with(
         {"simulation_id": "sim_batch_test"},
         {
@@ -440,12 +427,10 @@ def test_partial_insertion_failure_triggers_cleanup_and_reraises(
             mock_db, "sim_fail_test", sample_simulation_output, batch_size=5
         )
 
-    # Verify cleanup attempt: delete_many called for this simulation_id
     mock_db.market_prices.delete_many.assert_called_once_with(
         {"simulation_id": "sim_fail_test"}
     )
 
-    # Verify status marked as FAILED
     mock_db.simulation_runs.update_one.assert_called_once()
     update_call_args = mock_db.simulation_runs.update_one.call_args
     assert update_call_args[0][0] == {"simulation_id": "sim_fail_test"}
@@ -463,10 +448,7 @@ def test_failure_during_completed_status_update_triggers_rollback(
 
     update_completed_error = PyMongoError("Primary error: network dropped during status update to COMPLETED")
 
-    # insert_many succeeds completely
     mock_db.market_prices.insert_many.return_value = MagicMock()
-
-    # First update_one (COMPLETED) fails; second update_one (FAILED) succeeds
     mock_db.simulation_runs.update_one.side_effect = [
         update_completed_error,
         MagicMock(),
@@ -477,12 +459,10 @@ def test_failure_during_completed_status_update_triggers_rollback(
             mock_db, "sim_completed_fail", sample_simulation_output
         )
 
-    # Verify all inserted prices were rolled back
     mock_db.market_prices.delete_many.assert_called_once_with(
         {"simulation_id": "sim_completed_fail"}
     )
 
-    # Verify second update_one set status to FAILED
     assert mock_db.simulation_runs.update_one.call_count == 2
     failed_call_args = mock_db.simulation_runs.update_one.call_args_list[1]
     assert failed_call_args[0][0] == {"simulation_id": "sim_completed_fail"}
@@ -570,23 +550,19 @@ def test_run_and_save_simulation_generates_effective_seed_when_unspecified(
     ]
     mock_db.simulation_runs.find_one.return_value = None
 
-    # Call with config=None
     output = run_and_save_simulation(
         db=mock_db,
         simulation_id="sim_auto_seed_001",
         config=None,
     )
 
-    # 1. Effective seed must be an integer > 0
     effective_seed = output.config.random_seed
     assert isinstance(effective_seed, int)
     assert effective_seed > 0
 
-    # 2. Seed stored in simulation_runs must match
     initial_insert = mock_db.simulation_runs.insert_one.call_args[0][0]
     assert initial_insert["random_seed"] == effective_seed
 
-    # 3. Verify reproducibility: re-simulating with that exact seed reproduces identical prices
     comp = CompanyProfile("TECH1", "NovaTech", "Technology", 100.0, 0.02)
     reproduced_engine = MarketSimulationEngine(
         companies=[comp],

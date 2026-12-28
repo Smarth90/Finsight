@@ -175,7 +175,6 @@ def build_price_documents(
     expected_price_len = output.trading_days + 1
     expected_return_len = output.trading_days
 
-    # Strict pre-validation across all company time-series arrays
     for ticker, res in output.companies.items():
         prices = np.asarray(res.prices)
         log_returns = np.asarray(res.log_returns)
@@ -213,7 +212,7 @@ def build_price_documents(
         prices = res.prices
         log_returns = res.log_returns
 
-        # Day 0: Base price, log-return is null
+        # Day 0 stores base_price with no prior return
         documents.append(
             {
                 "simulation_id": simulation_id,
@@ -224,7 +223,6 @@ def build_price_documents(
             }
         )
 
-        # Days 1..T: Simulated prices and corresponding daily log-returns
         for t in range(1, len(prices)):
             documents.append(
                 {
@@ -301,7 +299,6 @@ def save_simulation_results(
 
     ensure_indexes(db)
 
-    # Reject duplicate simulation_id
     existing_run = db.simulation_runs.find_one({"simulation_id": simulation_id})
     if existing_run is not None:
         raise ValueError(
@@ -309,10 +306,8 @@ def save_simulation_results(
             "Overwriting is not permitted."
         )
 
-    # Build price documents and perform strict array validation before recording run
     price_docs = build_price_documents(simulation_id=simulation_id, output=output)
 
-    # Compact snapshot of company profiles used in this simulation for full provenance
     company_snapshots = [
         {
             "ticker": res.profile.ticker,
@@ -323,7 +318,6 @@ def save_simulation_results(
         for res in output.companies.values()
     ]
 
-    # Initial metadata document with status "RUNNING"
     created_at = datetime.now(timezone.utc)
     run_doc: Dict[str, Any] = {
         "simulation_id": simulation_id,
@@ -344,9 +338,9 @@ def save_simulation_results(
         "completed_at": None,
     }
 
+    # Pass a copy so PyMongo does not inject _id into the returned run_doc
     db.simulation_runs.insert_one(dict(run_doc))
 
-    # Batch insertion into market_prices
     try:
         total_docs = len(price_docs)
         for i in range(0, total_docs, batch_size):
@@ -373,13 +367,11 @@ def save_simulation_results(
         cleanup_err: Optional[Exception] = None
         status_update_err: Optional[Exception] = None
 
-        # 1. Attempt to delete partially inserted price documents
         try:
             db.market_prices.delete_many({"simulation_id": simulation_id})
         except Exception as c_err:
             cleanup_err = c_err
 
-        # 2. Attempt to mark the simulation run as FAILED
         try:
             db.simulation_runs.update_one(
                 {"simulation_id": simulation_id},
@@ -395,7 +387,6 @@ def save_simulation_results(
         except Exception as s_err:
             status_update_err = s_err
 
-        # 3. Handle secondary recovery/status failures without silent suppression
         secondary_failures: List[str] = []
         if cleanup_err is not None:
             secondary_failures.append(f"cleanup delete_many failed ({cleanup_err})")
